@@ -66,8 +66,8 @@ def install_app(tv_ip, passphrase=None):
             return False
 
     # Check for OpenSSH client tools
-    if not shutil.which("ssh") or not shutil.which("scp"):
-        print("[!] Missing required dependency: OpenSSH (ssh / scp)")
+    if not shutil.which("ssh"):
+        print("[!] Missing required dependency: OpenSSH (ssh)")
         print("    Please install OpenSSH:")
         print("    - On Windows: Settings -> System -> Optional Features -> OpenSSH Client")
         print("    - On macOS: Built-in or 'brew install openssh'")
@@ -132,22 +132,22 @@ def install_app(tv_ip, passphrase=None):
     # Trust-on-first-use: the TV's host key is recorded on the first connection
     # and a later mismatch at the same IP aborts instead of being ignored.
     known_hosts = os.path.join(ssh_dir, "webos_tv_known_hosts")
-    ssh_opts = ["-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={known_hosts}", "-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedKeyTypes=+ssh-rsa"]
-    # OpenSSH 9.0+ scp speaks SFTP by default, and the TV's Developer Mode sshd
-    # has no SFTP subsystem: the upload then hangs forever. -O forces the legacy
-    # SCP protocol; clients older than 8.7 don't know -O, so retry without it.
-    scp_tail = [*ssh_opts, "-P", "9922", "-i", dec_key, DIST_IPK, f"prisoner@{tv_ip}:/media/developer/temp/app.ipk"]
+    # IPQoS=none: OpenSSH 10.x marks packets with DSCP values that some home
+    # routers/Wi-Fi drop, so the connection to the TV timed out while plain TCP
+    # (nc, Python) worked.
+    ssh_opts = ["-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={known_hosts}", "-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedKeyTypes=+ssh-rsa", "-o", "IPQoS=none", "-o", "ConnectTimeout=15"]
+    # Upload by streaming the file into `cat` over ssh instead of scp: newer TVs
+    # (seen on webOS 25) ship no remote `scp` binary, and OpenSSH 9+ scp defaults
+    # to SFTP, which the Developer Mode sshd doesn't offer either.
+    upload_args = ["ssh", *ssh_opts, "-p", "9922", "-i", dec_key, f"prisoner@{tv_ip}", "cat > /media/developer/temp/app.ipk"]
     try:
-        res = subprocess.run(["scp", "-O", *scp_tail], stderr=subprocess.PIPE, text=True, timeout=120)
-        if res.returncode != 0 and ("illegal option" in res.stderr or "unknown option" in res.stderr):
-            res = subprocess.run(["scp", *scp_tail], timeout=120)
-        elif res.stderr:
-            print(res.stderr, end="")
+        with open(DIST_IPK, "rb") as ipk:
+            res = subprocess.run(upload_args, stdin=ipk, timeout=120)
     except subprocess.TimeoutExpired:
-        print("[!] SCP upload timed out after 120 seconds.")
+        print("[!] Upload timed out after 120 seconds.")
         return False
     if res.returncode != 0:
-        print("[!] SCP upload failed.")
+        print("[!] Upload failed.")
         return False
 
     # luna-send-pub silently prints nothing at all without a controlling TTY
