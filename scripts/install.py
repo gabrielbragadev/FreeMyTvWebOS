@@ -133,8 +133,19 @@ def install_app(tv_ip, passphrase=None):
     # and a later mismatch at the same IP aborts instead of being ignored.
     known_hosts = os.path.join(ssh_dir, "webos_tv_known_hosts")
     ssh_opts = ["-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={known_hosts}", "-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedKeyTypes=+ssh-rsa"]
-    scp_args = ["scp", *ssh_opts, "-P", "9922", "-i", dec_key, DIST_IPK, f"prisoner@{tv_ip}:/media/developer/temp/app.ipk"]
-    res = subprocess.run(scp_args)
+    # OpenSSH 9.0+ scp speaks SFTP by default, and the TV's Developer Mode sshd
+    # has no SFTP subsystem: the upload then hangs forever. -O forces the legacy
+    # SCP protocol; clients older than 8.7 don't know -O, so retry without it.
+    scp_tail = [*ssh_opts, "-P", "9922", "-i", dec_key, DIST_IPK, f"prisoner@{tv_ip}:/media/developer/temp/app.ipk"]
+    try:
+        res = subprocess.run(["scp", "-O", *scp_tail], stderr=subprocess.PIPE, text=True, timeout=120)
+        if res.returncode != 0 and ("illegal option" in res.stderr or "unknown option" in res.stderr):
+            res = subprocess.run(["scp", *scp_tail], timeout=120)
+        elif res.stderr:
+            print(res.stderr, end="")
+    except subprocess.TimeoutExpired:
+        print("[!] SCP upload timed out after 120 seconds.")
+        return False
     if res.returncode != 0:
         print("[!] SCP upload failed.")
         return False
